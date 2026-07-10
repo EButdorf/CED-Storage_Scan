@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <title>CED Storage — Scan</title>
+  <style>
+    :root {
+      --navy: #2A3591; --blue: #3D52B5; --light: #E8ECFA; --mid: #C5CCF0;
+      --amber: #E07B00; --red: #C0392B; --green: #1E7A3E; --gray: #F5F6FA;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: Arial, sans-serif; background: var(--gray); color: #1a1a1a; }
+    header { background: var(--navy); color: #fff; padding: 16px; text-align: center; }
+    header h1 { font-size: 18px; }
+    .container { padding: 14px; max-width: 640px; margin: 0 auto; }
+    .card { background: #fff; border: 1px solid var(--mid); border-radius: 8px; padding: 16px; margin-bottom: 12px; }
+    .badge { display: inline-block; padding: 4px 12px; border-radius: 14px; font-size: 13px; font-weight: bold; margin-bottom: 8px; }
+    .badge-loc { background: var(--light); color: var(--navy); }
+    .badge-plt { background: #FFF3E0; color: var(--amber); }
+    .big-code { font-size: 24px; font-weight: bold; color: var(--navy); margin-bottom: 4px; }
+    .sub { font-size: 13px; color: #666; margin-bottom: 10px; }
+    table { width: 100%; border-collapse: collapse; }
+    th { background: var(--blue); color: #fff; padding: 8px; text-align: left; font-size: 12px; }
+    td { padding: 8px; border-bottom: 1px solid var(--light); font-size: 13px; vertical-align: top; }
+    tr:nth-child(even) td { background: var(--gray); }
+    .btn { display: block; width: 100%; background: var(--navy); color: #fff; border: none;
+      padding: 14px; border-radius: 6px; font-size: 15px; font-weight: bold; cursor: pointer; margin-top: 10px; }
+    .btn-green { background: var(--green); }
+    .btn-amber { background: var(--amber); }
+    .btn-secondary { background: #888; }
+    .loading { text-align: center; padding: 30px; color: #888; }
+    .empty { text-align: center; padding: 20px; color: #888; font-style: italic; }
+    .err { color: var(--red); padding: 14px; }
+    #reader { width: 100%; border-radius: 8px; overflow: hidden; margin-top: 10px; }
+    select, input { width: 100%; padding: 10px; border: 1px solid var(--mid); border-radius: 5px; font-size: 15px; margin-top: 6px; }
+    label { font-size: 13px; font-weight: bold; color: var(--navy); }
+    .field { margin-bottom: 12px; }
+    .confirm-box { background: var(--light); border: 2px solid var(--navy); border-radius: 8px; padding: 16px; text-align: center; }
+    .confirm-box .big { font-size: 18px; font-weight: bold; color: var(--navy); margin: 8px 0; }
+    .loc-banner { background: var(--green); color: #fff; border-radius: 10px; padding: 18px;
+      text-align: center; margin-bottom: 14px; box-shadow: 0 3px 8px rgba(0,0,0,0.2); }
+    .loc-banner-none { background: var(--red); }
+    .loc-banner-label { font-size: 15px; letter-spacing: 3px; font-weight: bold; opacity: 0.9; }
+    .loc-banner-code { font-size: 52px; font-weight: bold; line-height: 1.1; margin-top: 4px; }
+  </style>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+</head>
+<body>
+  <header><h1>📦 CED Storage — Scan</h1></header>
+  <div class="container" id="main"><div class="loading">Loading…</div></div>
+
+  <script>
+    // =====================================================================
+    // ⬇⬇⬇  PASTE YOUR APPS SCRIPT /exec URL HERE  ⬇⬇⬇
+    var API_URL = 'https://script.google.com/macros/s/AKfycbyTFd05y1ClZsV2ZEXYfQZ3hdY1sRVa1heRfZrTZ48OWN2vkwyLyL5AKx_q4t9lebQt/exec';
+    // ⬆⬆⬆  e.g. https://script.google.com/macros/s/AKfy..../exec  ⬆⬆⬆
+    // =====================================================================
+
+    var currentPalletCode = null;
+    var qrScanner = null;
+    var allLocations = [];
+
+    function esc(s) {
+      if (s == null) return '';
+      return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    }
+
+    // Call the Apps Script backend (all GET to avoid CORS preflight)
+    function api(action, params) {
+      params = params || {};
+      var qs = 'action=' + encodeURIComponent(action);
+      for (var k in params) {
+        if (params.hasOwnProperty(k)) qs += '&' + k + '=' + encodeURIComponent(params[k]);
+      }
+      return fetch(API_URL + '?' + qs, { method: 'GET' })
+        .then(function(r) { return r.json(); });
+    }
+
+    // Read initial scan from this page's own URL (?type=&code=)
+    function getUrlParams() {
+      var p = {};
+      try {
+        var u = new URL(window.location.href);
+        p.type = u.searchParams.get('type') || '';
+        p.code = u.searchParams.get('code') || '';
+      } catch (e) { p.type = ''; p.code = ''; }
+      return p;
+    }
+
+    window.onload = function() {
+      if (API_URL.indexOf('PASTE_') === 0) {
+        document.getElementById('main').innerHTML =
+          '<div class="card err">Setup needed: the API_URL has not been set in this page.</div>';
+        return;
+      }
+      var p = getUrlParams();
+      if (p.type === 'location' && p.code) showLocation(p.code);
+      else if (p.type === 'pallet' && p.code) showPallet(p.code);
+      else showHome();
+    };
+
+    function showHome() {
+      document.getElementById('main').innerHTML =
+        '<div class="card"><div class="sub">Scan a location or pallet QR code to begin.</div>'
+        + '<button class="btn" onclick="startScan()">📷 Scan a Code</button></div>'
+        + '<div id="reader"></div>';
+    }
+
+    // ── LOCATION VIEW ───────────────────────────────────────
+    function showLocation(code) {
+      document.getElementById('main').innerHTML = '<div class="loading">Looking up location ' + esc(code) + '…</div>';
+      api('lookupLocation', { code: code }).then(function(res) {
+        if (res && res.error) { showError(res.error); return; }
+        renderLocation(res);
+      }).catch(function(e){ showError(e.message); });
+    }
+
+    function renderLocation(res) {
+      var html = '<div class="card"><span class="badge badge-loc">LOCATION</span>'
+        + '<div class="big-code">' + esc(res.location) + '</div>';
+      if (!res.items || res.items.length === 0) {
+        html += '<div class="empty">Nothing is stored at this location.</div>';
+      } else {
+        html += '<table><thead><tr><th>Item</th><th>Job</th><th>Plt</th><th>Qty</th></tr></thead><tbody>';
+        res.items.forEach(function(it) {
+          var label = [it.designation, it.mfr, it.catalog].filter(Boolean).join(' · ');
+          html += '<tr><td>' + esc(label) + (it.description ? '<br><span style="color:#888">' + esc(it.description) + '</span>' : '')
+            + '</td><td>' + esc(it.job) + '</td><td>' + esc(it.pltNum) + '</td><td>' + esc(it.qty) + '</td></tr>';
+        });
+        html += '</tbody></table>';
+      }
+      html += '</div>';
+      if (currentPalletCode) {
+        html += '<div class="card confirm-box"><div>Move pallet <b>' + esc(currentPalletCode) + '</b> to</div>'
+          + '<div class="big">' + esc(res.location) + '?</div>'
+          + '<button class="btn btn-green" onclick="confirmMove(\'' + esc(res.location) + '\')">✓ Confirm Move</button>'
+          + '<button class="btn btn-secondary" onclick="cancelMove()">Cancel</button></div>';
+      } else {
+        html += '<button class="btn" onclick="startScan()">📷 Scan Another Code</button>';
+      }
+      document.getElementById('main').innerHTML = html + '<div id="reader"></div>';
+    }
+
+    // ── PALLET VIEW ─────────────────────────────────────────
+    function showPallet(code) {
+      document.getElementById('main').innerHTML = '<div class="loading">Looking up pallet ' + esc(code) + '…</div>';
+      api('lookupPallet', { code: code }).then(function(res) {
+        if (res && res.error) { showError(res.error); return; }
+        if (!res.linked) { renderLinkPallet(res.code); return; }
+        renderPallet(res);
+      }).catch(function(e){ showError(e.message); });
+    }
+
+    function renderPallet(res) {
+      var locBanner = res.location
+        ? '<div class="loc-banner"><div class="loc-banner-label">LOCATION</div><div class="loc-banner-code">' + esc(res.location) + '</div></div>'
+        : '<div class="loc-banner loc-banner-none"><div class="loc-banner-label">LOCATION</div><div class="loc-banner-code">NOT SET</div></div>';
+
+      var html = locBanner + '<div class="card"><span class="badge badge-plt">PALLET</span>'
+        + '<div class="big-code">' + esc(res.code) + '</div>'
+        + '<div class="sub">' + esc(res.job) + ' — Pallet #' + esc(res.pallet) + '</div>';
+      if (!res.items || res.items.length === 0) {
+        html += '<div class="empty">No items currently on this pallet.</div>';
+      } else {
+        html += '<table><thead><tr><th>Item</th><th>PO</th><th>Qty</th></tr></thead><tbody>';
+        res.items.forEach(function(it) {
+          var label = [it.designation, it.mfr, it.catalog].filter(Boolean).join(' · ');
+          html += '<tr><td>' + esc(label) + (it.description ? '<br><span style="color:#888">' + esc(it.description) + '</span>' : '')
+            + '</td><td>' + esc(it.poNum) + '</td><td>' + esc(it.qty) + '</td></tr>';
+        });
+        html += '</tbody></table>';
+      }
+      html += '</div>';
+      html += '<button class="btn btn-amber" onclick="beginSetLocation(\'' + esc(res.code) + '\')">📍 Set / Change Location</button>';
+      html += '<button class="btn" onclick="startScan()">📷 Scan Another Code</button>';
+      document.getElementById('main').innerHTML = html + '<div id="reader"></div>';
+    }
+
+    // ── LINK an unlinked pallet ─────────────────────────────
+    function renderLinkPallet(code) {
+      document.getElementById('main').innerHTML = '<div class="loading">Loading jobs…</div>';
+      api('getJobsForLinking').then(function(jobData) {
+        window._jobData = jobData || [];
+        var html = '<div class="card"><span class="badge badge-plt">NEW PALLET</span>'
+          + '<div class="big-code">' + esc(code) + '</div>'
+          + '<div class="sub">This label isn\'t linked yet. Choose the job and pallet number it belongs to.</div>'
+          + '<div class="field"><label>Customer</label><select id="linkCustomer" onchange="onLinkCustomer()">'
+          + '<option value="">— Select —</option>';
+        window._jobData.forEach(function(c, idx) { html += '<option value="' + idx + '">' + esc(c.customerTab) + '</option>'; });
+        html += '</select></div>'
+          + '<div class="field"><label>Job</label><select id="linkJob"><option value="">— Select customer first —</option></select></div>'
+          + '<div class="field"><label>Pallet Number</label><input type="number" id="linkPallet" min="1" placeholder="e.g. 3"></div>'
+          + '<button class="btn btn-green" onclick="doLink(\'' + esc(code) + '\')">Link This Pallet</button></div>';
+        document.getElementById('main').innerHTML = html;
+      }).catch(function(e){ showError(e.message); });
+    }
+
+    function onLinkCustomer() {
+      var idx = document.getElementById('linkCustomer').value;
+      var jobSel = document.getElementById('linkJob');
+      jobSel.innerHTML = '<option value="">— Select —</option>';
+      if (idx === '' || !window._jobData[idx]) return;
+      window._jobData[idx].jobs.forEach(function(j) {
+        var o = document.createElement('option'); o.value = j; o.textContent = j; jobSel.appendChild(o);
+      });
+    }
+
+    function doLink(code) {
+      var idx = document.getElementById('linkCustomer').value;
+      var job = document.getElementById('linkJob').value;
+      var pallet = document.getElementById('linkPallet').value;
+      if (idx === '' || !job || !pallet) { alert('Please fill in all fields.'); return; }
+      var customerTab = window._jobData[idx].customerTab;
+      document.getElementById('main').innerHTML = '<div class="loading">Linking…</div>';
+      api('linkPalletCode', { code: code, customerTab: customerTab, job: job, pallet: pallet }).then(function(res) {
+        if (res.success) showPallet(code);
+        else showError(res.message);
+      }).catch(function(e){ showError(e.message); });
+    }
+
+    // ── SET LOCATION — searchable dropdown + optional scan ──
+    function beginSetLocation(code) {
+      currentPalletCode = code;
+      document.getElementById('main').innerHTML =
+        '<div class="card"><span class="badge badge-plt">SET LOCATION</span>'
+        + '<div class="big-code">' + esc(code) + '</div>'
+        + '<div class="sub">Search and pick the location, or scan the location QR code.</div>'
+        + '<input type="text" id="locSearch" placeholder="Type to search locations…" oninput="filterLocations()" autocomplete="off" autocapitalize="characters">'
+        + '<select id="locSelect" size="8" onchange="onLocPick()" style="margin-top:8px;"></select>'
+        + '<button class="btn btn-green" id="locConfirmBtn" onclick="confirmSelectedLocation()" disabled style="opacity:0.5;">Select a location first</button>'
+        + '<button class="btn" onclick="scanLocation(\'' + esc(code) + '\')">📷 Scan Location Instead</button>'
+        + '<button class="btn btn-secondary" onclick="cancelMove()">Cancel</button></div>'
+        + '<div id="reader"></div>';
+
+      if (allLocations.length > 0) { renderLocationOptions(allLocations); }
+      else {
+        api('getValidLocations').then(function(locs) {
+          allLocations = locs || []; renderLocationOptions(allLocations);
+        }).catch(function(){ document.getElementById('locSelect').innerHTML = '<option>Error loading</option>'; });
+      }
+    }
+
+    function renderLocationOptions(list) {
+      var sel = document.getElementById('locSelect');
+      if (!sel) return;
+      sel.innerHTML = '';
+      list.slice(0, 300).forEach(function(loc) {
+        var o = document.createElement('option'); o.value = loc; o.textContent = loc; sel.appendChild(o);
+      });
+    }
+
+    function filterLocations() {
+      var term = (document.getElementById('locSearch').value || '').trim().toUpperCase();
+      if (!term) { renderLocationOptions(allLocations); disableLocConfirm(); return; }
+      var filtered = allLocations.filter(function(l){ return l.toUpperCase().indexOf(term) > -1; });
+      renderLocationOptions(filtered);
+      if (filtered.length === 1) { document.getElementById('locSelect').value = filtered[0]; onLocPick(); }
+      else disableLocConfirm();
+    }
+
+    function onLocPick() {
+      var val = document.getElementById('locSelect').value;
+      var btn = document.getElementById('locConfirmBtn');
+      if (val) { btn.disabled = false; btn.style.opacity = '1'; btn.textContent = '✓ Move to ' + val; }
+      else disableLocConfirm();
+    }
+
+    function disableLocConfirm() {
+      var btn = document.getElementById('locConfirmBtn');
+      if (btn) { btn.disabled = true; btn.style.opacity = '0.5'; btn.textContent = 'Select a location first'; }
+    }
+
+    function confirmSelectedLocation() {
+      var val = document.getElementById('locSelect').value;
+      if (!val) return;
+      document.getElementById('main').innerHTML =
+        '<div class="card confirm-box"><div>Move pallet <b>' + esc(currentPalletCode) + '</b> to</div>'
+        + '<div class="big">' + esc(val) + '?</div>'
+        + '<button class="btn btn-green" onclick="confirmMove(\'' + esc(val) + '\')">✓ Confirm Move</button>'
+        + '<button class="btn btn-secondary" onclick="beginSetLocation(\'' + esc(currentPalletCode) + '\')">Back</button></div>';
+    }
+
+    function confirmMove(location) {
+      document.getElementById('main').innerHTML = '<div class="loading">Moving pallet…</div>';
+      api('setPalletLocation', { code: currentPalletCode, location: location }).then(function(res) {
+        if (res.success) {
+          var pc = currentPalletCode; currentPalletCode = null;
+          document.getElementById('main').innerHTML =
+            '<div class="card confirm-box"><div class="big">✓ Moved</div>'
+            + '<div>Pallet ' + esc(pc) + ' is now at <b>' + esc(res.location) + '</b><br>(' + esc(res.updated) + ' item(s) updated)</div>'
+            + '<button class="btn" onclick="showPallet(\'' + esc(pc) + '\')">View Pallet</button>'
+            + '<button class="btn btn-secondary" onclick="showHome()">Done</button></div>';
+        } else { showError(res.message); }
+      }).catch(function(e){ showError(e.message); });
+    }
+
+    function cancelMove() { currentPalletCode = null; showHome(); }
+
+    // ── Camera scanning (works here — top-level GitHub page) ──
+    function scanLocation(code) {
+      currentPalletCode = code;
+      document.getElementById('main').innerHTML =
+        '<div class="card"><span class="badge badge-plt">SCAN LOCATION</span>'
+        + '<div class="big-code">' + esc(code) + '</div>'
+        + '<div class="sub">Point the camera at the LOCATION QR code.</div>'
+        + '<button class="btn btn-secondary" onclick="beginSetLocation(\'' + esc(code) + '\')">← Back to List</button></div>'
+        + '<div id="reader"></div>';
+      startScan();
+    }
+
+    function startScan() {
+      var readerEl = document.getElementById('reader');
+      if (!readerEl) { var d = document.createElement('div'); d.id = 'reader'; document.getElementById('main').appendChild(d); readerEl = d; }
+      if (qrScanner) { try { qrScanner.clear(); } catch(e){} }
+      qrScanner = new Html5Qrcode('reader');
+      qrScanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: 220 },
+        function(decodedText) { qrScanner.stop().then(function(){ handleScanned(decodedText); }); },
+        function(){}
+      ).catch(function(err){
+        readerEl.innerHTML = '<div class="err">Camera error: ' + esc(err) + '<br>Make sure camera permission is allowed.</div>';
+      });
+    }
+
+    function handleScanned(text) {
+      var type = '', code = '';
+      try { var url = new URL(text); type = url.searchParams.get('type') || ''; code = url.searchParams.get('code') || ''; }
+      catch (e) { code = text; }
+      if (type === 'location' && code) showLocation(code);
+      else if (type === 'pallet' && code) showPallet(code);
+      else if (code) { if (code.indexOf('PLT-') === 0) showPallet(code); else showLocation(code); }
+      else showError('Could not read a valid code from that scan.');
+    }
+
+    function showError(msg) {
+      document.getElementById('main').innerHTML =
+        '<div class="card"><div class="err">' + esc(msg) + '</div><button class="btn" onclick="showHome()">Back</button></div>';
+    }
+  </script>
+</body>
+</html>
