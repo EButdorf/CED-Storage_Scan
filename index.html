@@ -132,14 +132,39 @@
       }
       html += '</div>';
       if (currentPalletCode) {
+        var hasMaterial = res.items && res.items.length > 0;
         html += '<div class="card confirm-box"><div>Set pallet <b>' + esc(currentPalletCode) + '</b> location to</div>'
           + '<div class="big">' + esc(res.location) + '</div>'
-          + '<button class="btn btn-green" onclick="chooseSpanForScanned(\'' + esc(res.location) + '\')">Continue →</button>'
-          + '<button class="btn btn-secondary" onclick="cancelMove()">Cancel</button></div>';
+          + '<button class="btn btn-green" onclick="chooseSpanForScanned(\'' + esc(res.location) + '\')">Continue →</button>';
+        if (hasMaterial) {
+          html += '<div class="sub" style="margin-top:14px; color:#C0392B;">'
+            + 'Is this location physically EMPTY? The material shown above may have been shipped or misplaced. '
+            + 'Override to move it to the Override Log and clear this location.</div>'
+            + '<button class="btn" style="background:#C0392B;" onclick="doOverride(\'' + esc(res.location) + '\')">⚠️ Override — Material Not Here</button>';
+        }
+        html += '<button class="btn btn-secondary" onclick="cancelMove()">Cancel</button></div>';
       } else {
         html += '<button class="btn" onclick="startScan()">📷 Scan Another Code</button>';
       }
       document.getElementById('main').innerHTML = html + '<div id="reader"></div>';
+    }
+
+    function doOverride(location) {
+      if (!confirm('Override ' + location + '?\n\nAll material the system shows here will be moved to the Override Log and this location will be cleared. This cannot be undone automatically.')) {
+        return;
+      }
+      document.getElementById('main').innerHTML = '<div class="loading">Overriding location…</div>';
+      api('overrideLocation', { location: location }).then(function(res) {
+        if (res.success) {
+          document.getElementById('main').innerHTML =
+            '<div class="card confirm-box"><div class="big">✓ Overridden</div>'
+            + '<div>' + esc(res.cleared) + ' item(s) moved to the Override Log and cleared from <b>' + esc(res.location) + '</b>.</div>'
+            + '<button class="btn btn-green" onclick="showLocation(\'' + esc(res.location) + '\')">Continue — Location Now Empty</button>'
+            + '<button class="btn btn-secondary" onclick="cancelMove()">Cancel</button></div>';
+        } else {
+          showError(res.message);
+        }
+      }).catch(function(e){ showError(e.message); });
     }
 
     // ── PALLET VIEW ─────────────────────────────────────────
