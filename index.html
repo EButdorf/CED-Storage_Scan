@@ -57,15 +57,15 @@
     // ⬆⬆⬆  e.g. https://script.google.com/macros/s/AKfy..../exec  ⬆⬆⬆
     // =====================================================================
 
-     var currentPalletCode = null;
+    var currentPalletCode = null;
     var qrScanner = null;
     var allLocations = [];
- 
+
     function esc(s) {
       if (s == null) return '';
       return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
     }
- 
+
     // Call the Apps Script backend (all GET to avoid CORS preflight)
     function api(action, params) {
       params = params || {};
@@ -76,7 +76,7 @@
       return fetch(API_URL + '?' + qs, { method: 'GET' })
         .then(function(r) { return r.json(); });
     }
- 
+
     // Read initial scan from this page's own URL (?type=&code=)
     function getUrlParams() {
       var p = {};
@@ -87,7 +87,7 @@
       } catch (e) { p.type = ''; p.code = ''; }
       return p;
     }
- 
+
     window.onload = function() {
       if (API_URL.indexOf('PASTE_') === 0) {
         document.getElementById('main').innerHTML =
@@ -99,14 +99,14 @@
       else if (p.type === 'pallet' && p.code) showPallet(p.code);
       else showHome();
     };
- 
+
     function showHome() {
       document.getElementById('main').innerHTML =
         '<div class="card"><div class="sub">Scan a location or pallet QR code to begin.</div>'
         + '<button class="btn" onclick="startScan()">📷 Scan a Code</button></div>'
         + '<div id="reader"></div>';
     }
- 
+
     // ── LOCATION VIEW ───────────────────────────────────────
     function showLocation(code) {
       document.getElementById('main').innerHTML = '<div class="loading">Looking up location ' + esc(code) + '…</div>';
@@ -115,7 +115,7 @@
         renderLocation(res);
       }).catch(function(e){ showError(e.message); });
     }
- 
+
     function renderLocation(res) {
       var html = '<div class="card"><span class="badge badge-loc">LOCATION</span>'
         + '<div class="big-code">' + esc(res.location) + '</div>';
@@ -141,7 +141,7 @@
       }
       document.getElementById('main').innerHTML = html + '<div id="reader"></div>';
     }
- 
+
     // ── PALLET VIEW ─────────────────────────────────────────
     function showPallet(code) {
       document.getElementById('main').innerHTML = '<div class="loading">Looking up pallet ' + esc(code) + '…</div>';
@@ -151,12 +151,12 @@
         renderPallet(res);
       }).catch(function(e){ showError(e.message); });
     }
- 
+
     function renderPallet(res) {
       var locBanner = res.location
         ? '<div class="loc-banner"><div class="loc-banner-label">LOCATION</div><div class="loc-banner-code">' + esc(res.location) + '</div></div>'
         : '<div class="loc-banner loc-banner-none"><div class="loc-banner-label">LOCATION</div><div class="loc-banner-code">NOT SET</div></div>';
- 
+
       var html = locBanner + '<div class="card"><span class="badge badge-plt">PALLET</span>'
         + '<div class="big-code">' + esc(res.code) + '</div>'
         + '<div class="sub">' + esc(res.job) + ' — Pallet #' + esc(res.pallet) + '</div>';
@@ -176,7 +176,7 @@
       html += '<button class="btn" onclick="startScan()">📷 Scan Another Code</button>';
       document.getElementById('main').innerHTML = html + '<div id="reader"></div>';
     }
- 
+
     // ── LINK an unlinked pallet ─────────────────────────────
     function renderLinkPallet(code) {
       document.getElementById('main').innerHTML = '<div class="loading">Loading jobs…</div>';
@@ -195,7 +195,7 @@
         document.getElementById('main').innerHTML = html;
       }).catch(function(e){ showError(e.message); });
     }
- 
+
     function onLinkCustomer() {
       var idx = document.getElementById('linkCustomer').value;
       var jobSel = document.getElementById('linkJob');
@@ -205,7 +205,7 @@
         var o = document.createElement('option'); o.value = j; o.textContent = j; jobSel.appendChild(o);
       });
     }
- 
+
     function doLink(code) {
       var idx = document.getElementById('linkCustomer').value;
       var job = document.getElementById('linkJob').value;
@@ -218,7 +218,7 @@
         else showError(res.message);
       }).catch(function(e){ showError(e.message); });
     }
- 
+
     // ── SET LOCATION — searchable dropdown + optional scan ──
     function beginSetLocation(code) {
       currentPalletCode = code;
@@ -232,7 +232,7 @@
         + '<button class="btn" onclick="scanLocation(\'' + esc(code) + '\')">📷 Scan Location Instead</button>'
         + '<button class="btn btn-secondary" onclick="cancelMove()">Cancel</button></div>'
         + '<div id="reader"></div>';
- 
+
       if (allLocations.length > 0) { renderLocationOptions(allLocations); }
       else {
         api('getValidLocations').then(function(locs) {
@@ -240,7 +240,7 @@
         }).catch(function(){ document.getElementById('locSelect').innerHTML = '<option>Error loading</option>'; });
       }
     }
- 
+
     function renderLocationOptions(list) {
       var sel = document.getElementById('locSelect');
       if (!sel) return;
@@ -249,7 +249,7 @@
         var o = document.createElement('option'); o.value = loc; o.textContent = loc; sel.appendChild(o);
       });
     }
- 
+
     function filterLocations() {
       var term = (document.getElementById('locSearch').value || '').trim().toUpperCase();
       if (!term) { renderLocationOptions(allLocations); disableLocConfirm(); return; }
@@ -258,21 +258,21 @@
       if (filtered.length === 1) { document.getElementById('locSelect').value = filtered[0]; onLocPick(); }
       else disableLocConfirm();
     }
- 
+
     function onLocPick() {
       var val = document.getElementById('locSelect').value;
       var btn = document.getElementById('locConfirmBtn');
       if (val) { btn.disabled = false; btn.style.opacity = '1'; btn.textContent = '✓ Move to ' + val; }
       else disableLocConfirm();
     }
- 
+
     function disableLocConfirm() {
       var btn = document.getElementById('locConfirmBtn');
       if (btn) { btn.disabled = true; btn.style.opacity = '0.5'; btn.textContent = 'Select a location first'; }
     }
- 
+
     var spanLocations = [];  // primary + any selected adjacent spots
- 
+
     function confirmSelectedLocation() {
       var val = document.getElementById('locSelect').value;
       if (!val) return;
@@ -283,12 +283,12 @@
         renderSpanChooser(val, adj || []);
       }).catch(function(){ renderSpanChooser(val, []); });
     }
- 
+
     function renderSpanChooser(primary, adjacent) {
       var html = '<div class="card"><span class="badge badge-plt">SET LOCATION</span>'
         + '<div class="sub">Primary location:</div>'
         + '<div class="big-code">' + esc(primary) + '</div>';
- 
+
       if (adjacent.length > 0) {
         html += '<div class="sub" style="margin-top:12px;">Does this pallet also span into an adjacent spot? Tap any that apply:</div>';
         adjacent.forEach(function(a) {
@@ -298,12 +298,12 @@
       } else {
         html += '<div class="sub" style="margin-top:12px;">No adjacent spots available for this location.</div>';
       }
- 
+
       html += '<button class="btn btn-green" onclick="confirmMove()" style="margin-top:16px;">✓ Confirm Move</button>'
         + '<button class="btn btn-secondary" onclick="beginSetLocation(\'' + esc(currentPalletCode) + '\')">Back</button></div>';
       document.getElementById('main').innerHTML = html;
     }
- 
+
     function toggleSpan(loc) {
       var btn = document.getElementById('span_' + loc);
       var idx = spanLocations.indexOf(loc);
@@ -317,7 +317,7 @@
         btn.textContent = '✓ ' + loc;
       }
     }
- 
+
     function chooseSpanForScanned(loc) {
       spanLocations = [loc];
       document.getElementById('main').innerHTML = '<div class="loading">Checking adjacent spots…</div>';
@@ -325,7 +325,7 @@
         renderSpanChooser(loc, adj || []);
       }).catch(function(){ renderSpanChooser(loc, []); });
     }
- 
+
     function confirmMove() {
       var locationList = spanLocations.join(', ');
       document.getElementById('main').innerHTML = '<div class="loading">Moving pallet…</div>';
@@ -340,9 +340,9 @@
         } else { showError(res.message); }
       }).catch(function(e){ showError(e.message); });
     }
- 
+
     function cancelMove() { currentPalletCode = null; showHome(); }
- 
+
     // ── Camera scanning (works here — top-level GitHub page) ──
     function scanLocation(code) {
       currentPalletCode = code;
@@ -354,7 +354,7 @@
         + '<div id="reader"></div>';
       startScan();
     }
- 
+
     function startScan() {
       var readerEl = document.getElementById('reader');
       if (!readerEl) { var d = document.createElement('div'); d.id = 'reader'; document.getElementById('main').appendChild(d); readerEl = d; }
@@ -367,7 +367,7 @@
         readerEl.innerHTML = '<div class="err">Camera error: ' + esc(err) + '<br>Make sure camera permission is allowed.</div>';
       });
     }
- 
+
     function handleScanned(text) {
       var type = '', code = '';
       try { var url = new URL(text); type = url.searchParams.get('type') || ''; code = url.searchParams.get('code') || ''; }
@@ -377,7 +377,7 @@
       else if (code) { if (code.indexOf('PLT-') === 0) showPallet(code); else showLocation(code); }
       else showError('Could not read a valid code from that scan.');
     }
- 
+
     function showError(msg) {
       document.getElementById('main').innerHTML =
         '<div class="card"><div class="err">' + esc(msg) + '</div><button class="btn" onclick="showHome()">Back</button></div>';
@@ -385,4 +385,3 @@
   </script>
 </body>
 </html>
- 
