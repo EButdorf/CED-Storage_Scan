@@ -43,6 +43,13 @@
     .loc-banner-none { background: var(--red); }
     .loc-banner-label { font-size: 15px; letter-spacing: 3px; font-weight: bold; opacity: 0.9; }
     .loc-banner-code { font-size: 52px; font-weight: bold; line-height: 1.1; margin-top: 4px; }
+    .note-amber { background: #FFF3E0; border: 1px solid var(--amber); color: #7a4300; border-radius: 6px; padding: 10px; font-size: 13px; margin-top: 10px; }
+    .mrg-pallet { border: 1px solid var(--mid); border-radius: 6px; padding: 10px; margin-top: 8px; }
+    .mrg-pallet b { color: var(--navy); }
+    .mrg-remove { float: right; background: none; border: none; color: var(--red); font-size: 18px; cursor: pointer; }
+    .qty-in { width: 64px; padding: 6px; margin-top: 0; text-align: center; }
+    .opt { display: block; border: 1px solid var(--mid); border-radius: 6px; padding: 12px; margin-top: 8px; font-size: 15px; }
+    .opt input { width: auto; margin: 0 8px 0 0; }
   </style>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 </head>
@@ -103,7 +110,8 @@
     function showHome() {
       document.getElementById('main').innerHTML =
         '<div class="card"><div class="sub">Scan a location or pallet QR code to begin.</div>'
-        + '<button class="btn" onclick="startScan()">📷 Scan a Code</button></div>'
+        + '<button class="btn" onclick="startScan()">📷 Scan a Code</button>'
+        + '<button class="btn btn-amber" onclick="startMerge()">🔀 Merge Pallets</button></div>'
         + '<div id="reader"></div>';
     }
 
@@ -170,14 +178,19 @@
     // ── PALLET VIEW ─────────────────────────────────────────
     function showPallet(code) {
       document.getElementById('main').innerHTML = '<div class="loading">Looking up pallet ' + esc(code) + '…</div>';
-      api('lookupPallet', { code: code }).then(function(res) {
+      Promise.all([
+        api('lookupPallet', { code: code }),
+        api('mrgStatus', { code: code }).catch(function(){ return null; })
+      ]).then(function(both) {
+        var res = both[0], st = both[1];
+        if (st && st.status === 'Merged') { renderMergedPallet(st); return; }
         if (res && res.error) { showError(res.error); return; }
         if (!res.linked) { renderLinkPallet(res.code); return; }
-        renderPallet(res);
+        renderPallet(res, st);
       }).catch(function(e){ showError(e.message); });
     }
 
-    function renderPallet(res) {
+    function renderPallet(res, st) {
       var locBanner = res.location
         ? '<div class="loc-banner"><div class="loc-banner-label">LOCATION</div><div class="loc-banner-code">' + esc(res.location) + '</div></div>'
         : '<div class="loc-banner loc-banner-none"><div class="loc-banner-label">LOCATION</div><div class="loc-banner-code">NOT SET</div></div>';
@@ -196,8 +209,13 @@
         });
         html += '</tbody></table>';
       }
+      if (st && st.status === 'Partial') {
+        html += '<div class="note-amber">⚠️ Partial: pulled from' + (st.statusDate ? ' on ' + esc(fmtDay(st.statusDate)) : '') + '. Merge it or confirm what\'s left before it goes up.</div>';
+      }
       html += '</div>';
       html += '<button class="btn btn-amber" onclick="beginSetLocation(\'' + esc(res.code) + '\')">📍 Set / Change Location</button>';
+      html += '<button class="btn" onclick="startMerge(\'' + esc(res.code) + '\')">🔀 Merge With Other Pallets</button>';
+      if (!st || st.status !== 'Partial') html += '<button class="btn btn-secondary" onclick="markPulled(\'' + esc(res.code) + '\')">Pulled From — Some Left</button>';
       html += '<button class="btn" onclick="startScan()">📷 Scan Another Code</button>';
       document.getElementById('main').innerHTML = html + '<div id="reader"></div>';
     }
@@ -246,6 +264,15 @@
 
     // ── SET LOCATION — searchable dropdown + optional scan ──
     function beginSetLocation(code) {
+      if (mergeMode) { beginSetLocationNow(code); return; }
+      document.getElementById('main').innerHTML = '<div class="loading">Checking pallet…</div>';
+      api('mrgStatus', { code: code }).then(function(st) {
+        if (st && st.status === 'Partial') renderPutUpCheck(code, st);
+        else beginSetLocationNow(code);
+      }).catch(function(){ beginSetLocationNow(code); });
+    }
+
+    function beginSetLocationNow(code) {
       currentPalletCode = code;
       document.getElementById('main').innerHTML =
         '<div class="card"><span class="badge badge-plt">SET LOCATION</span>'
@@ -353,6 +380,7 @@
 
     function confirmMove() {
       var locationList = spanLocations.join(', ');
+      if (mergeMode) { merge.location = locationList; renderMergeReview(); return; }
       document.getElementById('main').innerHTML = '<div class="loading">Moving pallet…</div>';
       api('setPalletLocation', { code: currentPalletCode, location: locationList }).then(function(res) {
         if (res.success) {
@@ -366,7 +394,7 @@
       }).catch(function(e){ showError(e.message); });
     }
 
-    function cancelMove() { currentPalletCode = null; showHome(); }
+    function cancelMove() { currentPalletCode = null; mergeMode = false; merge = null; scanPurpose = null; showHome(); }
 
     // ── Camera scanning (works here — top-level GitHub page) ──
     function scanLocation(code) {
@@ -397,6 +425,7 @@
       var type = '', code = '';
       try { var url = new URL(text); type = url.searchParams.get('type') || ''; code = url.searchParams.get('code') || ''; }
       catch (e) { code = text; }
+      if (scanPurpose) { var fn = scanPurpose; scanPurpose = null; if (!type && code) type = code.indexOf('PLT-') === 0 ? 'pallet' : 'location'; fn(type, code); return; }
       if (type === 'location' && code) showLocation(code);
       else if (type === 'pallet' && code) showPallet(code);
       else if (code) { if (code.indexOf('PLT-') === 0) showPallet(code); else showLocation(code); }
@@ -406,6 +435,410 @@
     function showError(msg) {
       document.getElementById('main').innerHTML =
         '<div class="card"><div class="err">' + esc(msg) + '</div><button class="btn" onclick="showHome()">Back</button></div>';
+    }
+
+    // =====================================================================
+    // ── MERGE PALLETS ──────────────────────────────────────────────────
+    // Combine what's left on several pallets into one stack, with one tag and one location.
+    // Backend actions live in MergePallets.gs (mrgPalletLines, mrgFindPallets, mrgMerge …).
+    // =====================================================================
+    var mergeMode = false;   // true while a merge is in progress (location picker feeds the merge)
+    var merge = null;        // { tab, pallets:[], found:[], partials:[], counts:{}, target:null, location:'' }
+    var scanPurpose = null;  // set to a function(type, code) when a scan belongs to the merge flow
+
+    function mrgMain(html) { document.getElementById('main').innerHTML = html; }
+    function mrgStopCamera() { if (qrScanner) { try { qrScanner.stop().catch(function(){}); } catch (e) {} } }
+    function fmtDay(d) {
+      var t = new Date(d);
+      return isNaN(t.getTime()) ? '' : (t.getMonth() + 1) + '/' + t.getDate();
+    }
+    function mrgKey(p) { return p.tab + '|' + p.job + '|' + p.plt; }
+    function mrgLabel(p) { return p.job + ' · Plt #' + p.plt + (p.code ? ' · ' + p.code : ' · no tag'); }
+    function mrgJobs() {
+      var jobs = [];
+      merge.pallets.forEach(function(p) { if (jobs.indexOf(p.job) === -1) jobs.push(p.job); });
+      return jobs;
+    }
+
+    function startMerge(code) {
+      mrgStopCamera();
+      mergeMode = true; scanPurpose = null; currentPalletCode = null; spanLocations = [];
+      merge = { tab: null, pallets: [], found: [], partials: [], counts: {}, target: null, location: '', note: '' };
+      if (code) addMergePalletByCode(code);
+      else renderMergeAdd();
+    }
+
+    function cancelMerge() { mrgStopCamera(); cancelMove(); }
+
+    // ── STEP 1: add every pallet going onto the new stack ──
+    function renderMergeAdd() {
+      scanPurpose = null;
+      var html = '<div class="card" id="mrgAddScreen"><span class="badge badge-plt">MERGE PALLETS · 1 OF 4</span>'
+        + '<div class="big-code">Add the pallets</div>'
+        + '<div class="sub">Add every pallet whose leftover material is going onto the new stack.</div>';
+      if (merge.note) { html += '<div class="note-amber">' + esc(merge.note) + '</div>'; merge.note = ''; }
+      if (merge.pallets.length === 0) {
+        html += '<div class="empty">No pallets added yet.</div>';
+      } else {
+        merge.pallets.forEach(function(p, i) {
+          html += '<div class="mrg-pallet"><button class="mrg-remove" onclick="removeMergePallet(' + i + ')" title="Remove">✕</button>'
+            + '<b>' + esc(p.code || 'No tag') + '</b><br>' + esc(p.job) + ' · Plt #' + esc(p.plt)
+            + '<br><span class="sub">' + p.lines.length + ' line(s) left' + (p.location ? ' · at ' + esc(p.location) : '') + '</span></div>';
+        });
+      }
+      html += '<button class="btn" onclick="scanMergePallet()">📷 Scan a Pallet Tag</button>'
+        + '<button class="btn btn-secondary" onclick="renderMergeFind()">🔎 Find a Pallet Without a Tag</button>';
+      var sugg = merge.partials.filter(function(s) {
+        return !merge.pallets.some(function(p) { return p.code === s.code; });
+      });
+      if (sugg.length) {
+        html += '<div class="sub" style="margin-top:14px;">Pulled-from pallets for ' + esc(merge.tab) + ':</div>';
+        sugg.forEach(function(s) {
+          var i = merge.partials.indexOf(s);
+          html += '<button class="btn btn-secondary" onclick="addMergePartial(' + i + ')">➕ ' + esc(s.code) + ' · ' + esc(s.job) + ' · Plt #' + esc(s.plt) + '</button>';
+        });
+      }
+      html += '</div>';
+      if (merge.pallets.length > 0) {
+        html += '<button class="btn btn-green" onclick="renderMergeCount()">Next: Count What\'s Left →</button>';
+      }
+      html += '<button class="btn btn-secondary" onclick="cancelMerge()">Cancel Merge</button><div id="reader"></div>';
+      mrgMain(html);
+    }
+
+    function removeMergePallet(i) {
+      merge.pallets.splice(i, 1);
+      if (merge.pallets.length === 0) { merge.tab = null; merge.partials = []; }
+      renderMergeAdd();
+    }
+
+    function scanMergePallet() {
+      mrgMain('<div class="card"><span class="badge badge-plt">MERGE PALLETS</span>'
+        + '<div class="big-code">Scan a pallet tag</div>'
+        + '<div class="sub">Point the camera at the PALLET QR code.</div>'
+        + '<button class="btn btn-secondary" onclick="mrgStopCamera(); renderMergeAdd()">← Back</button></div>'
+        + '<div id="reader"></div>');
+      scanPurpose = function(type, code) {
+        if (type !== 'pallet') { merge.note = 'That was a location code. Scan the pallet tag, or use Find a Pallet Without a Tag.'; renderMergeAdd(); return; }
+        addMergePalletByCode(code);
+      };
+      startScan();
+    }
+
+    function addMergePalletByCode(code) {
+      mrgMain('<div class="loading">Looking up pallet ' + esc(code) + '…</div>');
+      api('mrgPalletLines', { code: code }).then(function(res) {
+        if (res && res.merged) {
+          merge.note = res.code + ' was already merged into ' + res.mergedInto + (res.statusDate ? ' on ' + fmtDay(res.statusDate) : '') + '. Scan ' + res.mergedInto + ' instead.';
+        } else if (res && res.error) {
+          merge.note = res.error;
+        } else {
+          addMergePalletInfo(res); return;
+        }
+        renderMergeAdd();
+      }).catch(function(e) { merge.note = 'Lookup failed: ' + e.message; renderMergeAdd(); });
+    }
+
+    function addMergePalletInfo(info) {
+      if (merge.tab && info.tab !== merge.tab) {
+        merge.note = 'That pallet is for ' + info.tab + '. A merge can only combine pallets for ' + merge.tab + '.';
+        renderMergeAdd(); return;
+      }
+      if (merge.pallets.some(function(p) { return mrgKey(p) === mrgKey(info); })) {
+        merge.note = mrgLabel(info) + ' is already on the list.';
+        renderMergeAdd(); return;
+      }
+      merge.pallets.push({ tab: info.tab, job: info.job, plt: info.plt, code: info.code || '',
+        location: info.location || '', lines: info.lines || [] });
+      if (!info.lines || info.lines.length === 0) merge.note = mrgLabel(info) + ' has nothing left on it in the sheet.';
+      if (!merge.tab) {
+        merge.tab = info.tab;
+        api('mrgPartialForCustomer', { tab: info.tab }).then(function(res) {
+          merge.partials = (res && res.pallets) || [];
+          if (mergeMode && document.getElementById('mrgAddScreen')) renderMergeAdd();
+        }).catch(function(){});
+      }
+      renderMergeAdd();
+    }
+
+    function addMergePartial(i) { addMergePalletByCode(merge.partials[i].code); }
+
+    // Find a pallet whose tag is gone: by location, PO # or job
+    function renderMergeFind(results) {
+      var html = '<div class="card"><span class="badge badge-plt">MERGE PALLETS</span>'
+        + '<div class="big-code">Find a pallet without a tag</div>'
+        + '<div class="field"><label>Search by</label><select id="mrgMode">'
+        + '<option value="location">Location it was at</option><option value="po">PO #</option><option value="job">Job name or number</option></select></div>'
+        + '<div class="field"><input type="text" id="mrgQ" placeholder="e.g. D-06-C1" autocomplete="off" autocapitalize="characters"></div>'
+        + '<button class="btn" onclick="doMergeFind()">Search</button>'
+        + '<button class="btn btn-secondary" onclick="scanMergeFindLocation()">📷 Scan the Location Instead</button>';
+      if (results) {
+        if (results.length === 0) html += '<div class="empty">No pallets with material left match that.</div>';
+        results.forEach(function(p, i) {
+          html += '<div class="mrg-pallet"><b>' + esc(p.code || 'No tag') + '</b> · ' + esc(p.tab)
+            + '<br>' + esc(p.job) + ' · Plt #' + esc(p.plt)
+            + '<br><span class="sub">' + p.linesLeft + ' line(s) left' + (p.location ? ' · at ' + esc(p.location) : '') + '</span>'
+            + '<button class="btn btn-secondary" onclick="addMergeFound(' + i + ')">➕ Add This Pallet</button></div>';
+        });
+      }
+      html += '<button class="btn btn-secondary" onclick="renderMergeAdd()">← Back</button></div><div id="reader"></div>';
+      mrgMain(html);
+    }
+
+    function doMergeFind(mode, q) {
+      mode = mode || document.getElementById('mrgMode').value;
+      q = q || (document.getElementById('mrgQ').value || '').trim();
+      if (!q) return;
+      mrgMain('<div class="loading">Searching…</div>');
+      api('mrgFindPallets', { mode: mode, q: q }).then(function(res) {
+        if (res && res.error) { merge.note = res.error; renderMergeAdd(); return; }
+        merge.found = (res && res.pallets) || [];
+        renderMergeFind(merge.found);
+        document.getElementById('mrgMode').value = mode;
+        document.getElementById('mrgQ').value = q;
+      }).catch(function(e) { merge.note = 'Search failed: ' + e.message; renderMergeAdd(); });
+    }
+
+    function scanMergeFindLocation() {
+      mrgMain('<div class="card"><span class="badge badge-loc">MERGE PALLETS</span>'
+        + '<div class="big-code">Scan the location</div>'
+        + '<div class="sub">Point the camera at the LOCATION QR code where the pallet was.</div>'
+        + '<button class="btn btn-secondary" onclick="mrgStopCamera(); renderMergeFind()">← Back</button></div>'
+        + '<div id="reader"></div>');
+      scanPurpose = function(type, code) {
+        if (type === 'pallet') { addMergePalletByCode(code); return; }
+        doMergeFind('location', code);
+      };
+      startScan();
+    }
+
+    function addMergeFound(i) {
+      var p = merge.found[i];
+      mrgMain('<div class="loading">Loading pallet…</div>');
+      api('mrgPalletLines', { tab: p.tab, job: p.job, plt: p.plt }).then(function(res) {
+        if (res && res.error) { merge.note = res.error; renderMergeAdd(); return; }
+        addMergePalletInfo(res);
+      }).catch(function(e) { merge.note = 'Lookup failed: ' + e.message; renderMergeAdd(); });
+    }
+
+    // ── STEP 2: count what's left ──
+    function renderMergeCount() {
+      var html = '<div class="card"><span class="badge badge-plt">MERGE PALLETS · 2 OF 4</span>'
+        + '<div class="big-code">Count what\'s left</div>'
+        + '<div class="sub">The sheet\'s count is filled in. Change any box that doesn\'t match what\'s on the floor. '
+        + 'A different count doesn\'t change the sheet; it goes on the Merge Log for review.</div>';
+      merge.pallets.forEach(function(p) {
+        html += '<div class="mrg-pallet"><b>' + esc(p.code || 'No tag') + '</b> · ' + esc(p.job) + ' · Plt #' + esc(p.plt);
+        if (p.lines.length === 0) {
+          html += '<div class="empty">Nothing left on this pallet in the sheet.</div>';
+        } else {
+          html += '<table><thead><tr><th>Item</th><th>Sheet</th><th>Count</th></tr></thead><tbody>';
+          p.lines.forEach(function(l) {
+            var label = [l.designation, l.mfr, l.catalog].filter(Boolean).join(' · ');
+            var val = merge.counts.hasOwnProperty(l.itemId) ? merge.counts[l.itemId] : l.left;
+            html += '<tr><td>' + esc(label) + (l.po ? '<br><span style="color:#888">PO ' + esc(l.po) + '</span>' : '') + '</td>'
+              + '<td>' + esc(l.left) + '</td>'
+              + '<td><input class="qty-in" type="number" min="0" inputmode="numeric" data-item="' + esc(l.itemId) + '" value="' + esc(val) + '"></td></tr>';
+          });
+          html += '</tbody></table>';
+        }
+        html += '</div>';
+      });
+      html += '</div><button class="btn btn-green" onclick="saveMergeCounts(); renderMergeTag()">Next: Pick the Tag →</button>'
+        + '<button class="btn btn-secondary" onclick="saveMergeCounts(); renderMergeAdd()">← Back</button>';
+      mrgMain(html);
+    }
+
+    function saveMergeCounts() {
+      var inputs = document.querySelectorAll('.qty-in');
+      for (var i = 0; i < inputs.length; i++) {
+        var v = inputs[i].value;
+        merge.counts[inputs[i].getAttribute('data-item')] = v === '' ? 0 : Number(v);
+      }
+    }
+
+    // ── STEP 3: which tag goes on the stack ──
+    function renderMergeTag() {
+      var tagged = merge.pallets.filter(function(p) { return p.code; });
+      var jobs = mrgJobs();
+      var html = '<div class="card"><span class="badge badge-plt">MERGE PALLETS · 3 OF 4</span>'
+        + '<div class="big-code">Which tag goes on it?</div>'
+        + '<div class="sub">Keep a tag that\'s still on one of the pallets, or put a blank tag on the stack.</div>';
+      tagged.forEach(function(p, j) {
+        var i = merge.pallets.indexOf(p);
+        var checked = (merge.target ? (merge.target.mode === 'keep' && merge.target.code === p.code) : j === 0) ? ' checked' : '';
+        html += '<label class="opt"><input type="radio" name="mrgTag" value="keep:' + i + '"' + checked + '>Keep <b>' + esc(p.code) + '</b><br>'
+          + '<span class="sub">' + esc(p.job) + ' · Plt #' + esc(p.plt) + '</span></label>';
+      });
+      var newChecked = (!tagged.length || (merge.target && merge.target.mode === 'new')) ? ' checked' : '';
+      html += '<label class="opt"><input type="radio" name="mrgTag" value="new"' + newChecked + '>Put on a <b>new blank tag</b><br>'
+        + '<span class="sub">You\'ll scan it next.</span></label>';
+      if (jobs.length > 1) {
+        html += '<div class="field" style="margin-top:12px;"><label>Job for a new tag</label><select id="mrgNewJob">';
+        jobs.forEach(function(j, i) { html += '<option value="' + i + '">' + esc(j) + '</option>'; });
+        html += '</select></div>'
+          + '<div class="note-amber">These pallets are from ' + jobs.length + ' jobs. The tag lists one job\'s items. '
+          + 'The other job\'s items keep their own pallet # and get the same location.</div>';
+      }
+      html += '</div><button class="btn btn-green" onclick="chooseMergeTag()">Next: Pick the Location →</button>'
+        + '<button class="btn btn-secondary" onclick="renderMergeCount()">← Back</button>';
+      mrgMain(html);
+    }
+
+    function chooseMergeTag() {
+      var picked = document.querySelector('input[name="mrgTag"]:checked');
+      if (!picked) return;
+      if (picked.value.indexOf('keep:') === 0) {
+        var p = merge.pallets[Number(picked.value.slice(5))];
+        merge.target = { mode: 'keep', code: p.code, job: p.job };
+        goMergeLocation();
+        return;
+      }
+      var jobs = mrgJobs(), sel = document.getElementById('mrgNewJob');
+      var job = jobs[sel ? Number(sel.value) : 0];
+      mrgMain('<div class="card"><span class="badge badge-plt">MERGE PALLETS</span>'
+        + '<div class="big-code">Scan the new blank tag</div>'
+        + '<div class="sub">Stick a blank pallet tag on the stack, then scan it.</div>'
+        + '<button class="btn btn-secondary" onclick="mrgStopCamera(); renderMergeTag()">← Back</button></div>'
+        + '<div id="reader"></div>');
+      scanPurpose = function(type, code) {
+        if (type !== 'pallet' || code.indexOf('PLT-') !== 0) { showMergeTagError('That wasn\'t a pallet tag. Scan a blank PLT tag.'); return; }
+        mrgMain('<div class="loading">Checking ' + esc(code) + '…</div>');
+        api('mrgStatus', { code: code }).then(function(st) {
+          if (st && st.status && st.status !== 'Unlinked') { showMergeTagError(code + ' is already in use. Scan a blank tag.'); return; }
+          merge.target = { mode: 'new', code: code, job: job };
+          goMergeLocation();
+        }).catch(function(e) { showMergeTagError('Check failed: ' + e.message); });
+      };
+      startScan();
+    }
+
+    function showMergeTagError(msg) {
+      mrgMain('<div class="card"><div class="err">' + esc(msg) + '</div>'
+        + '<button class="btn" onclick="chooseMergeTag()">📷 Scan Again</button>'
+        + '<button class="btn btn-secondary" onclick="renderMergeTag()">← Back</button></div>');
+    }
+
+    // Location uses the normal picker (search, scan, spans); confirmMove sends it back here.
+    function goMergeLocation() { beginSetLocationNow(merge.target.code); }
+
+    // ── STEP 4: review and confirm ──
+    function renderMergeReview() {
+      var t = merge.target, changed = 0, lineCount = 0;
+      merge.pallets.forEach(function(p) {
+        p.lines.forEach(function(l) {
+          lineCount++;
+          if (merge.counts.hasOwnProperty(l.itemId) && Number(merge.counts[l.itemId]) !== Number(l.left)) changed++;
+        });
+      });
+      var retire = merge.pallets.filter(function(p) { return p.code && p.code !== t.code && p.job === t.job; })
+        .map(function(p) { return p.code; });
+      var html = '<div class="loc-banner"><div class="loc-banner-label">NEW LOCATION</div><div class="loc-banner-code">' + esc(merge.location) + '</div></div>'
+        + '<div class="card"><span class="badge badge-plt">MERGE PALLETS · 4 OF 4</span>'
+        + '<div class="big-code">' + esc(t.code) + (t.mode === 'new' ? ' (new tag)' : '') + '</div>'
+        + '<div class="sub">' + esc(merge.tab) + ' · ' + esc(t.job) + '</div>'
+        + '<table><tbody>'
+        + '<tr><td>Pallets combined</td><td>' + merge.pallets.length + '</td></tr>'
+        + '<tr><td>Lines moving</td><td>' + lineCount + '</td></tr>'
+        + '<tr><td>Tags retired</td><td>' + (retire.length ? esc(retire.join(', ')) : 'None') + '</td></tr>'
+        + '<tr><td>Counts to review</td><td>' + changed + '</td></tr>'
+        + '</tbody></table>';
+      if (mrgJobs().length > 1) html += '<div class="note-amber">Items from other jobs keep their own pallet # and move to the same location.</div>';
+      html += '</div><button class="btn btn-green" onclick="doMerge()">✓ Merge Now</button>'
+        + '<button class="btn btn-secondary" onclick="goMergeLocation()">← Change Location</button>'
+        + '<button class="btn btn-secondary" onclick="cancelMerge()">Cancel Merge</button>';
+      mrgMain(html);
+    }
+
+    function doMerge() {
+      var t = merge.target;
+      var payload = {
+        sources: merge.pallets.map(function(p) { return { tab: p.tab, job: p.job, plt: p.plt }; }),
+        counts: merge.counts,
+        target: t.mode === 'keep' ? { mode: 'keep', code: t.code } : { mode: 'new', code: t.code, job: t.job },
+        location: merge.location
+      };
+      mrgMain('<div class="loading">Merging pallets…</div>');
+      api('mrgMerge', { data: JSON.stringify(payload) }).then(function(res) {
+        if (!res || !res.success) { showError((res && res.error) || 'The merge did not go through.'); return; }
+        mergeMode = false; merge = null; currentPalletCode = null; spanLocations = [];
+        var html = '<div class="card confirm-box"><div class="big">✓ Merged</div>'
+          + '<div>' + esc(res.moved) + ' line(s) are now on <b>' + esc(res.code) + '</b> (Pallet #' + esc(res.plt) + ') at <b>' + esc(res.location) + '</b>.</div>';
+        if (res.retired && res.retired.length) html += '<div class="sub" style="margin-top:8px;">Retired tags: ' + esc(res.retired.join(', ')) + '. Scanning one now points to ' + esc(res.code) + '.</div>';
+        (res.otherJobs || []).forEach(function(o) {
+          html += '<div class="sub">' + esc(o.job) + ' items stay under Pallet #' + esc(o.plt) + (o.code ? ' (' + esc(o.code) + ')' : '') + ' at the same location.</div>';
+        });
+        if (res.flagged) html += '<div class="note-amber">' + esc(res.flagged) + ' count(s) differ from the sheet. They\'re on the Merge Log for review.</div>';
+        html += '<button class="btn" onclick="showPallet(\'' + esc(res.code) + '\')">View Pallet</button>'
+          + '<button class="btn btn-secondary" onclick="showHome()">Done</button></div>';
+        mrgMain(html);
+      }).catch(function(e) { showError('The merge may not have gone through: ' + e.message + '. Scan the tag to check before trying again.'); });
+    }
+
+    // ── Pallet view helpers ──
+    function renderMergedPallet(st) {
+      mrgMain('<div class="card"><span class="badge badge-plt">PALLET</span>'
+        + '<div class="big-code">' + esc(st.code) + '</div>'
+        + '<div class="note-amber">This tag was merged into <b>' + esc(st.mergedInto) + '</b>'
+        + (st.statusDate ? ' on ' + esc(fmtDay(st.statusDate)) : '') + '. Its material is on that pallet now.</div></div>'
+        + '<button class="btn" onclick="showPallet(\'' + esc(st.mergedInto) + '\')">View ' + esc(st.mergedInto) + '</button>'
+        + '<button class="btn btn-secondary" onclick="startScan()">📷 Scan Another Code</button><div id="reader"></div>');
+    }
+
+    function markPulled(code) {
+      if (!confirm('Mark ' + code + ' as pulled from?\n\nIt will be flagged for a merge or a count before it goes back up.')) return;
+      mrgMain('<div class="loading">Marking ' + esc(code) + '…</div>');
+      api('mrgMarkPartial', { code: code, state: 'partial' }).then(function(res) {
+        if (res && res.error) { showError(res.error); return; }
+        showPallet(code);
+      }).catch(function(e) { showError(e.message); });
+    }
+
+    // ── Put-up check: a pulled-from pallet gets merged or counted before it goes up ──
+    function renderPutUpCheck(code, st) {
+      mrgMain('<div class="card"><span class="badge badge-plt">BEFORE IT GOES UP</span>'
+        + '<div class="big-code">' + esc(code) + '</div>'
+        + '<div class="note-amber">This pallet was pulled from' + (st.statusDate ? ' on ' + esc(fmtDay(st.statusDate)) : '')
+        + '. Merge it with the other leftovers, or check its count before it goes up.</div></div>'
+        + '<button class="btn btn-amber" onclick="startMerge(\'' + esc(code) + '\')">🔀 Merge With Other Pallets</button>'
+        + '<button class="btn btn-green" onclick="renderCountCheck(\'' + esc(code) + '\')">✓ Check the Count, Then Put It Up</button>'
+        + '<button class="btn btn-secondary" onclick="cancelMove()">Cancel</button>');
+    }
+
+    function renderCountCheck(code) {
+      mrgMain('<div class="loading">Loading ' + esc(code) + '…</div>');
+      api('mrgPalletLines', { code: code }).then(function(info) {
+        if (info && info.error) { showError(info.error); return; }
+        if (info && info.merged) { renderMergedPallet(info); return; }
+        var html = '<div class="card"><span class="badge badge-plt">CHECK THE COUNT</span>'
+          + '<div class="big-code">' + esc(code) + '</div>'
+          + '<div class="sub">' + esc(info.job) + ' · Plt #' + esc(info.plt) + '. Change any box that doesn\'t match the floor; '
+          + 'a different count goes on the Merge Log for review.</div>';
+        if (!info.lines.length) html += '<div class="empty">Nothing left on this pallet in the sheet.</div>';
+        else {
+          html += '<table><thead><tr><th>Item</th><th>Sheet</th><th>Count</th></tr></thead><tbody>';
+          info.lines.forEach(function(l) {
+            var label = [l.designation, l.mfr, l.catalog].filter(Boolean).join(' · ');
+            html += '<tr><td>' + esc(label) + (l.po ? '<br><span style="color:#888">PO ' + esc(l.po) + '</span>' : '') + '</td>'
+              + '<td>' + esc(l.left) + '</td>'
+              + '<td><input class="qty-in" type="number" min="0" inputmode="numeric" data-item="' + esc(l.itemId) + '" value="' + esc(l.left) + '"></td></tr>';
+          });
+          html += '</tbody></table>';
+        }
+        html += '</div><button class="btn btn-green" onclick="confirmCountAndPutUp(\'' + esc(code) + '\')">✓ Count Is Right, Pick the Location</button>'
+          + '<button class="btn btn-secondary" onclick="cancelMove()">Cancel</button>';
+        mrgMain(html);
+      }).catch(function(e) { showError(e.message); });
+    }
+
+    function confirmCountAndPutUp(code) {
+      var counts = {}, inputs = document.querySelectorAll('.qty-in');
+      for (var i = 0; i < inputs.length; i++) counts[inputs[i].getAttribute('data-item')] = inputs[i].value === '' ? 0 : Number(inputs[i].value);
+      mrgMain('<div class="loading">Saving the count…</div>');
+      api('mrgConfirmCount', { code: code, counts: JSON.stringify(counts) }).then(function(res) {
+        if (res && res.error) { showError(res.error); return; }
+        beginSetLocationNow(code);
+      }).catch(function(e) { showError(e.message); });
     }
   </script>
 </body>
